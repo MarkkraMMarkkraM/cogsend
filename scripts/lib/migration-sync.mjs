@@ -169,7 +169,8 @@ export function satisfiedMigrations(state) {
 		['0016_mfa_challenges_expires_idx.sql', idx('mfa_challenges', 'mfa_challenges_expires_idx')],
 		['0017_app_settings.sql', tables.has('app_settings')],
 		['0018_draft_media_meta.sql', col('draft_media', 'meta_json')],
-		['0019_draft_shares.sql', tables.has('draft_shares')]
+		['0019_draft_shares.sql', tables.has('draft_shares')],
+		['0020_draft_proposed_at.sql', col('drafts', 'proposed_at')]
 	]
 		.filter(([, ok]) => ok)
 		.map(([name]) => String(name));

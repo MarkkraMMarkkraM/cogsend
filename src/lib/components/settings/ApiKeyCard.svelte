@@ -108,7 +108,7 @@
 
 {#snippet intro()}
 	Use this personal API key for scripts, Shortcuts, and cron jobs. Choose whether it can only read
-	or also change and publish drafts. For security, it cannot manage social accounts, change
+	or also change drafts. For security, it cannot publish or schedule, manage social accounts, change
 	credentials, or generate new API keys. See the
 	<a
 		href={docsLinks.api}
@@ -129,7 +129,8 @@
 		<label class="flex cursor-pointer items-start gap-2 text-[13px] text-stone-700">
 			<input type="radio" name="api-key-scopes" value="read-write" bind:group={keyScopes} />
 			<span
-				><strong>Read + write</strong> — manage drafts and publish; includes read. (Default)</span
+				><strong>Read + write</strong> — manage drafts; includes read. Scheduling and publishing stay
+				in the signed-in app. (Default)</span
 			>
 		</label>
 	</fieldset>

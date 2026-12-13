@@ -124,7 +124,18 @@ describe('a video the platform is still processing', () => {
 		(await db.select().from(publishTargets).where(eq(publishTargets.id, id)))[0];
 	const run = (id: string, at: number) =>
 		publishTarget(db, TEST_ENV, store, id, { now: new Date(at) });
-	const retry = (id: string) => retryDelivery({ db, env: TEST_ENV, media: store }, userId, id);
+	const sessionActor = () => ({
+		authMethod: 'session' as const,
+		user: {
+			id: userId,
+			email: 'video@localhost',
+			timezone: 'UTC',
+			totpEnabled: true,
+			mfaVerified: true
+		}
+	});
+	const retry = (id: string) =>
+		retryDelivery({ db, env: TEST_ENV, media: store, ...sessionActor() }, userId, id);
 	const park =
 		(storageKey: string, state: Record<string, unknown>, segment = 0): Step =>
 		() => {
@@ -316,7 +327,7 @@ describe('a video the platform is still processing', () => {
 		steps = [record];
 		const budget = new SubrequestBudget(50);
 		const result = await retryDelivery(
-			{ db, env: TEST_ENV, media: store, budget },
+			{ db, env: TEST_ENV, media: store, budget, ...sessionActor() },
 			userId,
 			retried.targetId
 		);

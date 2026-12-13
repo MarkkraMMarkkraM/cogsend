@@ -48,7 +48,9 @@ const connectionIds = z.array(id).min(1).max(10);
 const draftFields = {
 	title: z.string().max(200).nullable().optional(),
 	baseBody: z.string().max(100_000).optional(),
-	selectedConnectionIds: z.array(id).max(10).nullable().optional()
+	selectedConnectionIds: z.array(id).max(10).nullable().optional(),
+	// Stored on the draft and never used as a send time.
+	proposedAt: z.string().max(64).nullable().optional()
 };
 const variantOptions = z
 	.object({
@@ -195,6 +197,7 @@ const draftSchema = z
 		title: z.string().nullable(),
 		baseBody: z.string(),
 		selectedConnectionIds: z.array(z.string()).nullable(),
+		proposedAt: dateTime().nullable(),
 		status: z.string(),
 		createdAt: dateTime(),
 		updatedAt: dateTime(),
@@ -559,7 +562,8 @@ function createServer(event: RequestEvent) {
 		{
 			scope: 'write',
 			annotation: annotations.create,
-			description: 'Create a draft.',
+			description:
+				'Create a draft. Optional proposedAt is an ISO datetime stored for a person to consider; it does not schedule the draft.',
 			outputSchema: mcpOutputSchemas.create_draft
 		},
 		z.object(draftFields).strict(),
@@ -571,7 +575,7 @@ function createServer(event: RequestEvent) {
 		{
 			scope: 'write',
 			annotation: write,
-			description: 'Update a draft.',
+			description: 'Update a draft. Optional proposedAt is stored and is not a schedule.',
 			outputSchema: mcpOutputSchemas.update_draft
 		},
 		z.object({ draftId: id, ...draftFields }).strict(),
@@ -659,7 +663,8 @@ function createServer(event: RequestEvent) {
 		{
 			scope: 'write',
 			annotation: annotations.publish,
-			description: 'Publish a draft to selected connected accounts.',
+			description:
+				'Publish a draft to selected connected accounts. Refused for API keys: only a signed-in human session can publish.',
 			outputSchema: mcpOutputSchemas.publish_draft
 		},
 		z.object({ draftId: id, connectionIds }).strict(),
@@ -672,7 +677,8 @@ function createServer(event: RequestEvent) {
 		{
 			scope: 'write',
 			annotation: write,
-			description: 'Schedule a draft for selected connected accounts.',
+			description:
+				'Schedule a draft for selected connected accounts. Refused for API keys: only a signed-in human session can schedule or change when a post goes out.',
 			outputSchema: mcpOutputSchemas.schedule_draft
 		},
 		z.object({ draftId: id, connectionIds, runAt }).strict(),
@@ -696,7 +702,8 @@ function createServer(event: RequestEvent) {
 		{
 			scope: 'write',
 			annotation: annotations.delete,
-			description: 'Cancel a pending delivery.',
+			description:
+				'Cancel a pending delivery. Refused for API keys: only a signed-in human session can cancel a delivery.',
 			outputSchema: mcpOutputSchemas.cancel_delivery
 		},
 		z.object({ targetId: id }).strict(),
@@ -708,7 +715,8 @@ function createServer(event: RequestEvent) {
 		{
 			scope: 'write',
 			annotation: annotations.publish,
-			description: 'Retry a delivery now.',
+			description:
+				'Retry a delivery now. Refused for API keys: only a signed-in human session can retry a delivery.',
 			outputSchema: mcpOutputSchemas.retry_delivery
 		},
 		z.object({ targetId: id }).strict(),
@@ -720,7 +728,8 @@ function createServer(event: RequestEvent) {
 		{
 			scope: 'write',
 			annotation: write,
-			description: 'Change a delivery scheduled time.',
+			description:
+				'Change a delivery scheduled time. Refused for API keys: only a signed-in human session can reschedule a delivery.',
 			outputSchema: mcpOutputSchemas.reschedule_delivery
 		},
 		z.object({ targetId: id, runAt }).strict(),

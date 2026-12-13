@@ -100,6 +100,9 @@ export const drafts = sqliteTable(
 		// means "never saved" (fall back to publish targets / defaults); an
 		// empty array is an explicit "no accounts" selection.
 		selectedConnectionIds: text('selected_connection_ids'),
+		// A time an assistant suggested. The scheduler never reads it; only a
+		// signed-in session can set scheduledFor on a delivery.
+		proposedAt: integer('proposed_at', { mode: 'timestamp_ms' }),
 		status: text('status').notNull().default('draft'),
 		createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 		updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull()
