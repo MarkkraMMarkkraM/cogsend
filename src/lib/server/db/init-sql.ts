@@ -1,7 +1,7 @@
 import { fnv1a } from '#lib/domain/hash.js';
 import { rawBinding } from '../budget';
 
-/** Bootstrap DDL for first request. Squashed to latest: 0001 + 0002 + 0004-final + 0005 + 0007 + 0008 + 0009 + 0010 + 0012 + 0014 + 0015 + 0016 + 0017 + 0018 + 0019 (+ 0003 transient). Keep in lockstep with drizzle/*.sql; `tests/schema-bootstrap.test.ts` fails when an index a migration creates is missing here. */
+/** Bootstrap DDL for first request. Squashed to latest: 0001 + 0002 + 0004-final + 0005 + 0007 + 0008 + 0009 + 0010 + 0012 + 0014 + 0015 + 0016 + 0017 + 0018 + 0019 + 0020 (+ 0003 transient). Keep in lockstep with drizzle/*.sql; `tests/schema-bootstrap.test.ts` fails when an index a migration creates is missing here. */
 export const INIT_SQL = `
 CREATE TABLE IF NOT EXISTS \`users\` (
 	\`id\` text PRIMARY KEY NOT NULL,
@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS \`drafts\` (
 	\`title\` text,
 	\`base_body\` text NOT NULL DEFAULT '',
 	\`selected_connection_ids\` text,
+	\`proposed_at\` integer,
 	\`status\` text NOT NULL DEFAULT 'draft',
 	\`created_at\` integer NOT NULL,
 	\`updated_at\` integer NOT NULL,
@@ -308,7 +309,10 @@ const COLUMN_BACKFILLS: Array<{ table: string; columns: { name: string; ddl: str
 	},
 	{
 		table: 'drafts',
-		columns: [{ name: 'selected_connection_ids', ddl: 'selected_connection_ids text' }]
+		columns: [
+			{ name: 'selected_connection_ids', ddl: 'selected_connection_ids text' },
+			{ name: 'proposed_at', ddl: 'proposed_at integer' }
+		]
 	},
 	{ table: 'api_keys', columns: [{ name: 'scopes', ddl: 'scopes text' }] },
 	{ table: 'draft_media', columns: [{ name: 'meta_json', ddl: 'meta_json text' }] },

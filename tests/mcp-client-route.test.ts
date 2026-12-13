@@ -363,50 +363,31 @@ describe('MCP protocol client through the deployed route handler', () => {
 		).toBe(5);
 
 		const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-		const scheduled = structured(
-			await client.callTool({
-				name: 'schedule_draft',
-				arguments: { draftId, connectionIds: [connectionId], runAt: future }
-			})
-		);
-		expect(scheduled.targets).toHaveLength(1);
 		const queued = structured(
 			await client.callTool({ name: 'list_queue', arguments: { limit: 1 } })
 		);
-		expect(queued.targets).toEqual(
-			expect.arrayContaining([expect.objectContaining({ status: 'scheduled' })])
-		);
-		const targetId = (scheduled.targets as Array<{ id: string }>)[0].id;
-		expect(
-			structured(
-				await client.callTool({
-					name: 'reschedule_delivery',
-					arguments: { targetId, runAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString() }
-				})
-			).scheduledFor
-		).toBeTruthy();
-		expect(
-			(
-				structured(await client.callTool({ name: 'cancel_delivery', arguments: { targetId } }))
-					.target as Record<string, unknown>
-			).status
-		).toBe('cancelled');
-		const cancelledReschedule = await client.callTool({
-			name: 'reschedule_delivery',
-			arguments: { targetId, runAt: future }
-		});
-		expect(cancelledReschedule.isError).toBe(true);
-		expect(structured(cancelledReschedule)).toMatchObject({
-			error: 'Cancelled — retry instead',
-			status: 400
-		});
-		const retry = await client.callTool({ name: 'retry_delivery', arguments: { targetId } });
-		expect(structured(retry)).toMatchObject({ status: 'scheduled' });
-		const [retriedTarget] = await db
-			.select()
-			.from(publishTargets)
-			.where(eq(publishTargets.id, targetId));
-		expect(retriedTarget.status).toBe('scheduled');
+		expect(queued.targets).toEqual([]);
+		for (const call of [
+			{
+				name: 'schedule_draft',
+				arguments: { draftId, connectionIds: [connectionId], runAt: future }
+			},
+			{
+				name: 'reschedule_delivery',
+				arguments: { targetId: draftId, runAt: future }
+			},
+			{ name: 'cancel_delivery', arguments: { targetId: draftId } },
+			{ name: 'retry_delivery', arguments: { targetId: draftId } },
+			{
+				name: 'publish_draft',
+				arguments: { draftId, connectionIds: [connectionId] }
+			}
+		]) {
+			const refused = await client.callTool(call);
+			expect(refused.isError).toBe(true);
+			expect(structured(refused)).toMatchObject({ status: 403 });
+		}
+		expect(await db.select().from(publishTargets)).toEqual([]);
 
 		const other = await createTestAdmin(db, {
 			email: `other-${newId()}@localhost`,
@@ -429,48 +410,31 @@ describe('MCP protocol client through the deployed route handler', () => {
 			createdAt: now,
 			updatedAt: now
 		});
-		const skippedPublish = structured(
-			await client.callTool({
+		for (const call of [
+			{
 				name: 'publish_draft',
 				arguments: { draftId: publishedDraftId, connectionIds: [connectionId] }
-			})
-		);
-		expect((skippedPublish.results as Array<Record<string, unknown>>)[0]).toMatchObject({
-			status: 'published',
-			skipped: true
-		});
-		const scheduleConflict = await client.callTool({
-			name: 'schedule_draft',
-			arguments: { draftId: publishedDraftId, connectionIds: [connectionId], runAt: future }
-		});
-		expect(scheduleConflict.isError).toBe(true);
-		expect(structured(scheduleConflict)).toMatchObject({
-			status: 409,
-			alreadyPublished: [connectionId]
-		});
-		const publishedTargetId = (skippedPublish.results as Array<{ targetId: string }>)[0].targetId;
-		const retryPublished = structured(
-			await client.callTool({
-				name: 'retry_delivery',
-				arguments: { targetId: publishedTargetId }
-			})
-		);
-		expect(retryPublished).toMatchObject({ status: 'published', skipped: true });
-		const publishedCancel = await client.callTool({
-			name: 'cancel_delivery',
-			arguments: { targetId: publishedTargetId }
-		});
-		expect(publishedCancel.isError).toBe(true);
-		expect(structured(publishedCancel)).toMatchObject({ error: 'Already published', status: 400 });
-		const publishedReschedule = await client.callTool({
-			name: 'reschedule_delivery',
-			arguments: { targetId: publishedTargetId, runAt: future }
-		});
-		expect(publishedReschedule.isError).toBe(true);
-		expect(structured(publishedReschedule)).toMatchObject({
-			error: 'Already published',
-			status: 409
-		});
+			},
+			{
+				name: 'schedule_draft',
+				arguments: { draftId: publishedDraftId, connectionIds: [connectionId], runAt: future }
+			},
+			{ name: 'retry_delivery', arguments: { targetId: publishedDraftId } },
+			{ name: 'cancel_delivery', arguments: { targetId: publishedDraftId } },
+			{
+				name: 'reschedule_delivery',
+				arguments: { targetId: publishedDraftId, runAt: future }
+			}
+		]) {
+			const refused = await client.callTool(call);
+			expect(refused.isError).toBe(true);
+			expect(structured(refused)).toMatchObject({ status: 403 });
+		}
+		const [untouched] = await db
+			.select()
+			.from(publishTargets)
+			.where(eq(publishTargets.draftId, publishedDraftId));
+		expect(untouched.status).toBe('published');
 		const tooMany = await client.callTool({
 			name: 'publish_draft',
 			arguments: { draftId, connectionIds: Array(11).fill(connectionId) }
@@ -491,33 +455,21 @@ describe('MCP protocol client through the deployed route handler', () => {
 		).toBe('Not found');
 	});
 
-	it('preserves a successful publish when a later destination fails', async () => {
+	it('refuses publish_draft from an API key before any destination is sent', async () => {
 		const draftId = await seedDraft(user.id, 'Partial publish');
 		const connectionIds = [await seedConnection(), await seedConnection()];
-		const permalink = 'https://mastodon.example/@test/partial';
-		vi.spyOn(publish, 'publishTarget')
-			.mockImplementationOnce(async (_db, _env, _store, targetId) => {
-				await db
-					.update(publishTargets)
-					.set({ status: 'published', remotePostId: 'remote-partial', remoteUrl: permalink })
-					.where(eq(publishTargets.id, targetId));
-				return { status: 'published', remotePostId: 'remote-partial' };
-			})
-			.mockRejectedValueOnce(new Error('private database connection string'));
+		const publishTarget = vi.spyOn(publish, 'publishTarget');
 
 		const response = await client.callTool({
 			name: 'publish_draft',
 			arguments: { draftId, connectionIds }
 		});
-		expect(response.isError).not.toBe(true);
-		const result = structured(response);
-		expect(result.results).toHaveLength(1);
-		expect(result.results).toMatchObject([{ status: 'published', permalink, skipped: false }]);
-		expect(result).toMatchObject({
-			stopped: true,
-			stoppedError: 'Publishing stopped early — try again for the rest'
-		});
-		expect(JSON.stringify(result)).not.toContain('private database connection string');
+		expect(response.isError).toBe(true);
+		expect(structured(response)).toMatchObject({ status: 403 });
+		expect(publishTarget).not.toHaveBeenCalled();
+		expect(
+			await db.select().from(publishTargets).where(eq(publishTargets.draftId, draftId))
+		).toEqual([]);
 	});
 
 	it('rejects schema-invalid calls and returns safe application errors', async () => {

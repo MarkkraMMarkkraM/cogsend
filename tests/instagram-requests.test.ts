@@ -27,6 +27,7 @@ describe('Instagram in schedule and publish requests', () => {
 		media,
 		bindings,
 		waitUntil: () => {},
+		authMethod: 'session' as const,
 		user: {
 			id: userId,
 			email: 'ig@localhost',

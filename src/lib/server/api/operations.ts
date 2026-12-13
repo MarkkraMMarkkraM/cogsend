@@ -37,6 +37,7 @@ import {
 	MAX_VARIANT_OPTIONS_LENGTH,
 	parseDraftBody,
 	parseDraftTitle,
+	parseProposedAt,
 	parseSegmentBody,
 	parseThreadSegments
 } from '#lib/domain/validation/draft-fields.js';
@@ -104,6 +105,8 @@ import {
 } from '#lib/server/post-list.js';
 import { listConnections as loadConnectionList } from '#lib/server/connection-list.js';
 import { loadOwnedDraft } from '#lib/server/draft-record.js';
+import { requirePublishSession } from '#lib/server/require.js';
+import type { SessionUser } from '#lib/server/auth.js';
 
 /**
  * Said for an id that is not one of the user's accounts and for an account that
@@ -117,7 +120,16 @@ export type OperationContext = Pick<App.Locals, 'db' | 'env' | 'media'> & {
 	bindings?: object;
 	budget?: SubrequestBudget;
 	waitUntil?: (promise: Promise<unknown>) => void;
+	/** Absent only on callers that are not an HTTP request. Treated as not a session. */
+	authMethod?: 'session' | 'bearer' | null;
+	user?: SessionUser | null;
 };
+
+/** First line of every operation that sends a post or changes when it sends. */
+function requireDeliveryApproval(ctx: OperationContext): void {
+	requirePublishSession(ctx.user ?? null, ctx.authMethod ?? null);
+}
+
 function invalid(message: string, status = 400, details?: Record<string, unknown>): never {
 	throw new ApiOperationError(message, status, details);
 }
@@ -187,7 +199,12 @@ export async function updateDraft(
 	const selection = normalizeSelectedConnectionIds(input.selectedConnectionIds);
 	if (!selection.ok) invalid(selection.error);
 	// Validate before the UPDATE: a non-string would reach the driver as a 500.
-	const patch: { title?: string | null; baseBody?: string; selectedConnectionIds?: string } = {};
+	const patch: {
+		title?: string | null;
+		baseBody?: string;
+		selectedConnectionIds?: string;
+		proposedAt?: Date | null;
+	} = {};
 	if (input.title !== undefined) {
 		const title = parseDraftTitle(input.title);
 		if (!title.ok) invalid(title.error);
@@ -199,6 +216,11 @@ export async function updateDraft(
 		patch.baseBody = text.value;
 	}
 	if (selection.value !== undefined) patch.selectedConnectionIds = selection.value;
+	if (input.proposedAt !== undefined) {
+		const proposed = parseProposedAt(input.proposedAt);
+		if (!proposed.ok) invalid(proposed.error);
+		patch.proposedAt = proposed.value;
+	}
 	await ctx.db
 		.update(drafts)
 		.set({ ...patch, updatedAt: new Date() })
@@ -276,6 +298,7 @@ export async function scheduleDraft(
 	draftId: string,
 	body: unknown
 ) {
+	requireDeliveryApproval(ctx);
 	const draft = await first(
 		ctx.db
 			.select()
@@ -349,6 +372,7 @@ export async function scheduleDraft(
 }
 
 export async function cancelDelivery(ctx: OperationContext, userId: string, id: string) {
+	requireDeliveryApproval(ctx);
 	const target = await first(ctx.db.select().from(publishTargets).where(eq(publishTargets.id, id)));
 	if (!target) invalid('Not found', 404);
 	const draft = await first(ctx.db.select().from(drafts).where(eq(drafts.id, target.draftId)));
@@ -385,6 +409,7 @@ export async function cancelDelivery(ctx: OperationContext, userId: string, id: 
 }
 
 export async function retryDelivery(ctx: OperationContext, userId: string, id: string) {
+	requireDeliveryApproval(ctx);
 	const target = await first(ctx.db.select().from(publishTargets).where(eq(publishTargets.id, id)));
 	if (!target) invalid('Not found', 404);
 	const draft = await first(ctx.db.select().from(drafts).where(eq(drafts.id, target.draftId)));
@@ -447,6 +472,7 @@ export async function rescheduleDelivery(
 	id: string,
 	body: unknown
 ) {
+	requireDeliveryApproval(ctx);
 	const target = await first(ctx.db.select().from(publishTargets).where(eq(publishTargets.id, id)));
 	if (!target) invalid('Not found', 404);
 	const draft = await first(ctx.db.select().from(drafts).where(eq(drafts.id, target.draftId)));
@@ -599,6 +625,12 @@ export async function createDraft(
 	if (!title.ok) invalid(title.error);
 	const body = parseDraftBody(input.baseBody ?? '');
 	if (!body.ok) invalid(body.error);
+	let proposedAt: Date | null | undefined;
+	if (input.proposedAt !== undefined) {
+		const proposed = parseProposedAt(input.proposedAt);
+		if (!proposed.ok) invalid(proposed.error);
+		proposedAt = proposed.value;
+	}
 	const now = new Date();
 	const [draft] = await ctx.db
 		.insert(drafts)
@@ -608,6 +640,7 @@ export async function createDraft(
 			title: title.value,
 			baseBody: body.value,
 			...(selected.value !== undefined ? { selectedConnectionIds: selected.value } : {}),
+			...(proposedAt !== undefined ? { proposedAt } : {}),
 			status: 'draft',
 			createdAt: now,
 			updatedAt: now
@@ -645,6 +678,7 @@ export async function duplicateDraft(ctx: OperationContext, userId: string, draf
 				title: source.title,
 				baseBody: source.baseBody,
 				selectedConnectionIds: source.selectedConnectionIds,
+				proposedAt: source.proposedAt,
 				status: 'draft',
 				createdAt: now,
 				updatedAt: now
@@ -895,6 +929,7 @@ export async function publishDraft(
 	draftId: string,
 	requestBody: unknown
 ) {
+	requireDeliveryApproval(ctx);
 	const deadline = Date.now() + INLINE_PUBLISH_MS;
 	const draft = await first(
 		ctx.db

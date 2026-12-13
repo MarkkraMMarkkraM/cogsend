@@ -14,15 +14,16 @@ curl -s "$APP_URL/api/connections" -H "Authorization: Bearer $COGSEND_API_KEY"
 ```
 
 `X-API-Key` works as an alternative header; never put the key in the URL. The key
-acts as you on drafts, variants, media, publish, schedule, queue, settings, and
-reads — but it can never connect, re-verify or disconnect accounts, or create,
-rotate, or revoke keys (those stay in the browser session). The global
+acts as you on drafts, variants, media, the queue list, settings, and reads.
+It can never publish, schedule, reschedule, retry, or cancel a delivery, and it
+can never connect, re-verify or disconnect accounts, or create, rotate, or
+revoke keys. Those stay with a signed-in browser session. The global
 `API_TOKEN` Worker secret still works as a bearer for backwards compatibility, on
 exactly the same routes as a personal key — it cannot reach the session-only ones
 either — but prefer the personal key for scripts: it is revocable without
 touching the scheduler.
 
-A key is either **Read-only** or **Read + write**, chosen when you generate it. Read-only can list and fetch connections, drafts and the queue and validate text; anything that creates, changes, deletes, schedules or publishes needs Read + write.
+A key is either **Read-only** or **Read + write**, chosen when you generate it. Read-only can list and fetch connections, drafts and the queue and validate text; anything that creates, changes or deletes drafts needs Read + write. Scheduling and publishing are refused for every key, Read + write included: they need a signed-in session, and a bearer call answers **403**.
 
 ## Errors
 
@@ -55,13 +56,20 @@ A failed request answers a JSON object with an `error` property.
 - `POST /api/drafts/:id/media/reuse`: attach a file another draft already uses, see [Media](#media).
 - `POST /api/drafts/:id/duplicate`: copy a draft, media included, into a new draft. The copy's attachments point at the same stored files, which are deleted only with the last draft that uses them.
 - `POST` and `DELETE /api/drafts/:id/share`: make or turn off a preview link.
+- `POST /api/drafts` and `PATCH /api/drafts/:id` accept an optional `proposedAt` (ISO datetime). It is stored on the draft and returned with it, and nothing sends the post at that time.
+- `PATCH /api/settings`: change settings.
+
+### With a signed-in session
+
+Publishing, scheduling, and any change to when a post goes out require the browser session (`cog_session` after TOTP). A personal API key or `API_TOKEN` is refused with **403** and `{"error":"Scheduling and publishing require a signed-in session. …"}`, on the REST routes and on the matching MCP tools. The scheduler tick still delivers a post a session has already scheduled.
+
 - `POST /api/drafts/:id/publish`: `{"connectionIds": []}` answers `{results, draft}`, with one result per account.
-- `POST /api/drafts/:id/schedule`: `{"connectionIds": [], "runAt": "<ISO date>"}` answers `{targets}`.
+- `POST /api/drafts/:id/schedule`: `{"connectionIds": [], "runAt": "<ISO date>"}` answers `{targets}`. `proposedAt` on the draft is not used.
 - `POST /api/targets/:id/cancel`: cancel one delivery.
 - `POST /api/targets/:id/retry`: retry one delivery.
 - `POST /api/targets/:id/reschedule`: `{"runAt": "<ISO date>"}` moves one delivery.
 - `POST /api/targets/bulk`: `{"op", "ids", "runAt?"}` acts on up to 10 deliveries at once. `op` is `cancel`, `retry` or `reschedule`.
-- `PATCH /api/settings`: change settings.
+- `POST /api/scheduler/test`: run one tick now. It can send posts that are already due.
 
 ### Lists
 
@@ -73,18 +81,13 @@ The MCP server has its own page: [MCP server](mcp.md).
 
 ## Examples
 
-Create a draft, then publish it to one account:
+Create a draft from a key. `proposedAt` is stored for the person who will send it. Publishing that draft is done from the signed-in web UI; the same `POST` with a bearer token answers **403**.
 
 ```sh
 curl -s -X POST "$APP_URL/api/drafts" \
   -H "Authorization: Bearer $COGSEND_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"title":"Hello","baseBody":"from a script"}'
-
-curl -s -X POST "$APP_URL/api/drafts/DRAFT_ID/publish" \
-  -H "Authorization: Bearer $COGSEND_API_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{"connectionIds":["CONN_ID"]}'
+  -d '{"title":"Hello","baseBody":"from a script","proposedAt":"2026-12-14T15:00:00.000Z"}'
 ```
 
 ## Media

@@ -39,6 +39,22 @@ export function parseDraftTitle(value: unknown): FieldResult<string | null> {
 	return { ok: true, value: title || null };
 }
 
+/**
+ * A suggested send time. It is stored and returned, and nothing that decides
+ * to publish reads it — that clock is scheduledFor, which only a session sets.
+ */
+export function parseProposedAt(value: unknown): FieldResult<Date | null> {
+	if (value === null) return { ok: true, value: null };
+	if (typeof value !== 'string' || !value.trim()) {
+		return { ok: false, error: 'proposedAt must be an ISO datetime' };
+	}
+	const at = new Date(value);
+	if (Number.isNaN(at.getTime())) {
+		return { ok: false, error: 'proposedAt must be an ISO datetime' };
+	}
+	return { ok: true, value: at };
+}
+
 export function parseDraftBody(value: unknown): FieldResult<string> {
 	if (typeof value !== 'string') return { ok: false, error: 'baseBody must be a string' };
 	if (value.length > DRAFT_BODY_MAX_LENGTH) {

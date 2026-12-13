@@ -86,7 +86,7 @@
 
 <SettingsCard
 	title="Connect an MCP client"
-	description="CogSend's stateless Streamable HTTP server lets coding agents work with drafts and publishing. Use an active personal API key; the endpoint does not use your browser session."
+	description="CogSend's stateless Streamable HTTP server lets coding agents work with drafts. Scheduling and publishing need a signed-in session. Use an active personal API key; the endpoint does not use your browser session."
 	testid="mcp-setup"
 >
 	<div
@@ -174,8 +174,9 @@
 	</div>
 
 	<p class="mt-5 max-w-prose text-[12px] leading-relaxed text-stone-500">
-		Give an agent a Read-only key unless it needs to change drafts or publish, and have your client
-		ask before it publishes. Tools, scopes and Cloudflare Access headers are in the
+		Give an agent a Read-only key unless it needs to change drafts. Scheduling and publishing need a
+		signed-in session, so a key cannot do them. Tools, scopes and Cloudflare Access headers are in
+		the
 		<a
 			href={docsLinks.mcp}
 			target="_blank"
