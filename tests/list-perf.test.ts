@@ -23,6 +23,7 @@ describe('list endpoint query budgets', () => {
 	let firstDraftId: string;
 	const localsFor = (id: string) => ({
 		db,
+		authMethod: 'session' as const,
 		user: { id, email: 'perf@localhost', timezone: 'UTC', totpEnabled: true, mfaVerified: true }
 	});
 

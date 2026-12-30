@@ -73,6 +73,7 @@ describe('POST /api/drafts/[id]/publish within a call budget', () => {
 				env: TEST_ENV,
 				media: createTestMedia(),
 				budget,
+				authMethod: 'session' as const,
 				user: {
 					id: userId,
 					email: 'budget-route@localhost',

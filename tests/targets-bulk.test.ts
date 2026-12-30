@@ -19,6 +19,7 @@ describe('POST /api/targets/bulk', () => {
 
 	const localsFor = (id: string) => ({
 		db,
+		authMethod: 'session' as const,
 		user: { id, email: 'bulk@localhost', timezone: 'UTC', totpEnabled: true, mfaVerified: true }
 	});
 	const call = (user: string, body: unknown) =>

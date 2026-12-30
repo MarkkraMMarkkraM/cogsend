@@ -241,7 +241,19 @@ describe('claimDueTargets stale publishing', () => {
 			createdAt: now,
 			updatedAt: new Date(now.getTime() - 16 * 60_000)
 		});
-		const ctx = { db, env: TEST_ENV, media: createTestMedia() };
+		const ctx = {
+			db,
+			env: TEST_ENV,
+			media: createTestMedia(),
+			authMethod: 'session' as const,
+			user: {
+				id: userId,
+				email: 'claim@localhost',
+				timezone: 'UTC',
+				totpEnabled: true,
+				mfaVerified: true
+			}
+		};
 		await expect(publishDraft(ctx, userId, d, { connectionIds: [connId] })).rejects.toMatchObject({
 			status: 409,
 			message: 'Already publishing'

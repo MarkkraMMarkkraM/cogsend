@@ -86,6 +86,7 @@ export function serializeDraft(
 		title: d.title,
 		baseBody: d.baseBody,
 		selectedConnectionIds: parseSelectedConnectionIds(d.selectedConnectionIds),
+		proposedAt: d.proposedAt,
 		status: d.status,
 		createdAt: d.createdAt,
 		updatedAt: d.updatedAt,

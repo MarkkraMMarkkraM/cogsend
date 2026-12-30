@@ -1,9 +1,18 @@
 import { hasApiScope, type ApiScope } from '#lib/domain/api-scopes.js';
 import { anySecretMatches, extractBearerToken } from '#lib/domain/bearer.js';
+import { ApiOperationError } from './api/operation-error';
 import { isFullyVerified, type SessionUser } from './auth';
 import { unauthorized } from './http';
 import { verifyTickToken } from './tick-token';
 import type { AppDb } from './db/client';
+
+/**
+ * Bearer callers are already signed in as the operator, so a missing session
+ * here is a refusal, not a logged-out request. The tick that sends a post a
+ * session already scheduled is a different path and does not use this check.
+ */
+export const PUBLISH_SESSION_REQUIRED =
+	'Scheduling and publishing require a signed-in session. API keys can create and edit drafts, but they cannot publish, schedule, reschedule, retry, or cancel a delivery.';
 
 export function requireUser(user: SessionUser | null): SessionUser {
 	if (!isFullyVerified(user)) unauthorized();
@@ -20,6 +29,22 @@ export function requireSession(
 ): SessionUser {
 	if (authMethod !== 'session' || !isFullyVerified(user)) unauthorized();
 	return user!;
+}
+
+/**
+ * The approval for a post to go out, or for its time to change. Reuses
+ * requireSession for a real browser login and for anyone who is not signed
+ * in at all. A bearer credential that already acts as the operator is
+ * refused with 403: it is authenticated, and it still may not send.
+ */
+export function requirePublishSession(
+	user: SessionUser | null,
+	authMethod: 'session' | 'bearer' | null
+): SessionUser {
+	if (authMethod !== 'session' && isFullyVerified(user)) {
+		throw new ApiOperationError(PUBLISH_SESSION_REQUIRED, 403);
+	}
+	return requireSession(user, authMethod);
 }
 
 export function assertScheduler(

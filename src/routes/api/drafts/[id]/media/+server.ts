@@ -7,7 +7,7 @@ import {
 	videoMixProblem
 } from '#lib/domain/media-limits.js';
 import { first, newId } from '#lib/server/db/client.js';
-import { draftMedia } from '#lib/server/db/schema.js';
+import { draftMedia, publishTargets } from '#lib/server/db/schema.js';
 import {
 	cleanAltText,
 	keysUsedOnlyBy,
@@ -17,9 +17,11 @@ import {
 	overUserFileCap,
 	ownDraft,
 	parseSegmentIndex,
+	bearerDraftUnlocked,
 	rejectIfNotEditable,
 	segmentProblem
 } from '#lib/server/draft-media.js';
+import { APPROVED_CONTENT_LOCKED, draftHasSendableTarget } from '#lib/server/publish-plan.js';
 import { fail, handleError, ok } from '#lib/server/http.js';
 import {
 	deleteMediaObjects,
@@ -104,7 +106,7 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
 		requireScope(locals, 'write');
 		const draft = await ownDraft(locals, params.id, user.id);
 		if (!draft) return fail('Not found', 404);
-		const busy = await rejectIfNotEditable(locals.db, params.id);
+		const busy = await rejectIfNotEditable(locals.db, params.id, locals.authMethod);
 		if (busy) return busy;
 		const form = await readCappedFormData(request, MAX_UPLOAD_BYTES);
 		const segmentIndex = parseSegmentIndex(form.get('segmentIndex'));
@@ -235,6 +237,17 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
 						createdAt: new Date()
 					})
 					.returning();
+				if (locals.authMethod !== 'session') {
+					const latest = await locals.db
+						.select()
+						.from(publishTargets)
+						.where(eq(publishTargets.draftId, params.id));
+					if (draftHasSendableTarget(latest)) {
+						await locals.db.delete(draftMedia).where(eq(draftMedia.id, media.id));
+						await deleteMediaObjects(locals.media, [saved.storageKey]).catch(() => {});
+						return fail(APPROVED_CONTENT_LOCKED, 403);
+					}
+				}
 			} catch (err) {
 				// put-before-insert leaks the object when the DB write fails:
 				// compensate so a failed upload never orphans R2 bytes.
@@ -255,7 +268,7 @@ export const PATCH: RequestHandler = async ({ params, request, locals }) => {
 		requireScope(locals, 'write');
 		const draft = await ownDraft(locals, params.id, user.id);
 		if (!draft) return fail('Not found', 404);
-		const busy = await rejectIfNotEditable(locals.db, params.id);
+		const busy = await rejectIfNotEditable(locals.db, params.id, locals.authMethod);
 		if (busy) return busy;
 		let body: Record<string, unknown>;
 		try {
@@ -307,11 +320,13 @@ export const PATCH: RequestHandler = async ({ params, request, locals }) => {
 			data.segmentIndex = si;
 		}
 		if (Object.keys(data).length === 0) return fail('Nothing to update');
+		const unlocked = bearerDraftUnlocked(locals.authMethod, params.id);
 		const [media] = await locals.db
 			.update(draftMedia)
 			.set(data)
-			.where(eq(draftMedia.id, mediaId))
+			.where(unlocked ? and(eq(draftMedia.id, mediaId), unlocked) : eq(draftMedia.id, mediaId))
 			.returning();
+		if (!media) return fail(APPROVED_CONTENT_LOCKED, 403);
 		return ok({ media: serializeMedia(media) });
 	} catch (err) {
 		return handleError(err);
@@ -323,7 +338,7 @@ export const DELETE: RequestHandler = async ({ params, url, locals }) => {
 		const user = requireUser(locals.user);
 		requireScope(locals, 'write');
 		if (!(await ownDraft(locals, params.id, user.id))) return fail('Not found', 404);
-		const busy = await rejectIfNotEditable(locals.db, params.id);
+		const busy = await rejectIfNotEditable(locals.db, params.id, locals.authMethod);
 		if (busy) return busy;
 		const mediaId = url.searchParams.get('mediaId');
 		if (!mediaId) return fail('mediaId required');
@@ -333,9 +348,18 @@ export const DELETE: RequestHandler = async ({ params, url, locals }) => {
 				.from(draftMedia)
 				.where(and(eq(draftMedia.id, mediaId), eq(draftMedia.draftId, params.id)))
 		);
-		await locals.db
+		const unlocked = bearerDraftUnlocked(locals.authMethod, params.id);
+		const removed = await locals.db
 			.delete(draftMedia)
-			.where(and(eq(draftMedia.id, mediaId), eq(draftMedia.draftId, params.id)));
+			.where(
+				unlocked
+					? and(eq(draftMedia.id, mediaId), eq(draftMedia.draftId, params.id), unlocked)
+					: and(eq(draftMedia.id, mediaId), eq(draftMedia.draftId, params.id))
+			)
+			.returning({ id: draftMedia.id });
+		if (!removed.length && gone && locals.authMethod !== 'session') {
+			return fail(APPROVED_CONTENT_LOCKED, 403);
+		}
 		if (gone) {
 			await deleteMediaObjects(
 				locals.media,

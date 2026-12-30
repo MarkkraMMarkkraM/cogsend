@@ -37,6 +37,7 @@ import {
 	MAX_VARIANT_OPTIONS_LENGTH,
 	parseDraftBody,
 	parseDraftTitle,
+	parseProposedAt,
 	parseSegmentBody,
 	parseThreadSegments
 } from '#lib/domain/validation/draft-fields.js';
@@ -51,7 +52,10 @@ import {
 	ensureTargets,
 	refuseInFlightOrPublished,
 	draftEditBlock,
-	draftHasInFlightPublish
+	draftHasInFlightPublish,
+	draftHasSendableTarget,
+	draftUnlockedSql,
+	APPROVED_CONTENT_LOCKED
 } from '#lib/server/publish-plan.js';
 import {
 	buildNormalizedPost,
@@ -104,6 +108,8 @@ import {
 } from '#lib/server/post-list.js';
 import { listConnections as loadConnectionList } from '#lib/server/connection-list.js';
 import { loadOwnedDraft } from '#lib/server/draft-record.js';
+import { requirePublishSession } from '#lib/server/require.js';
+import type { SessionUser } from '#lib/server/auth.js';
 
 /**
  * Said for an id that is not one of the user's accounts and for an account that
@@ -117,7 +123,16 @@ export type OperationContext = Pick<App.Locals, 'db' | 'env' | 'media'> & {
 	bindings?: object;
 	budget?: SubrequestBudget;
 	waitUntil?: (promise: Promise<unknown>) => void;
+	/** Absent only on callers that are not an HTTP request. Treated as not a session. */
+	authMethod?: 'session' | 'bearer' | null;
+	user?: SessionUser | null;
 };
+
+/** First line of every operation that sends a post or changes when it sends. */
+function requireDeliveryApproval(ctx: OperationContext): void {
+	requirePublishSession(ctx.user ?? null, ctx.authMethod ?? null);
+}
+
 function invalid(message: string, status = 400, details?: Record<string, unknown>): never {
 	throw new ApiOperationError(message, status, details);
 }
@@ -180,6 +195,9 @@ export async function updateDraft(
 		.select()
 		.from(publishTargets)
 		.where(eq(publishTargets.draftId, id));
+	if (ctx.authMethod !== 'session' && draftHasSendableTarget(liveTargets)) {
+		invalid(APPROVED_CONTENT_LOCKED, 403);
+	}
 	const blocked = draftEditBlock(liveTargets);
 	if (blocked) invalid(blocked, 409);
 	if (!body || typeof body !== 'object') invalid('Invalid JSON body');
@@ -187,7 +205,12 @@ export async function updateDraft(
 	const selection = normalizeSelectedConnectionIds(input.selectedConnectionIds);
 	if (!selection.ok) invalid(selection.error);
 	// Validate before the UPDATE: a non-string would reach the driver as a 500.
-	const patch: { title?: string | null; baseBody?: string; selectedConnectionIds?: string } = {};
+	const patch: {
+		title?: string | null;
+		baseBody?: string;
+		selectedConnectionIds?: string;
+		proposedAt?: Date | null;
+	} = {};
 	if (input.title !== undefined) {
 		const title = parseDraftTitle(input.title);
 		if (!title.ok) invalid(title.error);
@@ -199,10 +222,28 @@ export async function updateDraft(
 		patch.baseBody = text.value;
 	}
 	if (selection.value !== undefined) patch.selectedConnectionIds = selection.value;
-	await ctx.db
+	if (input.proposedAt !== undefined) {
+		const proposed = parseProposedAt(input.proposedAt);
+		if (!proposed.ok) invalid(proposed.error);
+		patch.proposedAt = proposed.value;
+	}
+	const updated = await ctx.db
 		.update(drafts)
 		.set({ ...patch, updatedAt: new Date() })
-		.where(eq(drafts.id, id));
+		.where(
+			ctx.authMethod === 'session'
+				? eq(drafts.id, id)
+				: and(eq(drafts.id, id), draftUnlockedSql(id))
+		)
+		.returning({ id: drafts.id });
+	if (!updated.length) {
+		const targets = await ctx.db
+			.select()
+			.from(publishTargets)
+			.where(eq(publishTargets.draftId, id));
+		if (draftHasSendableTarget(targets)) invalid(APPROVED_CONTENT_LOCKED, 403);
+		invalid('Not found', 404);
+	}
 	return { ok: true as const };
 }
 
@@ -276,6 +317,7 @@ export async function scheduleDraft(
 	draftId: string,
 	body: unknown
 ) {
+	requireDeliveryApproval(ctx);
 	const draft = await first(
 		ctx.db
 			.select()
@@ -349,6 +391,7 @@ export async function scheduleDraft(
 }
 
 export async function cancelDelivery(ctx: OperationContext, userId: string, id: string) {
+	requireDeliveryApproval(ctx);
 	const target = await first(ctx.db.select().from(publishTargets).where(eq(publishTargets.id, id)));
 	if (!target) invalid('Not found', 404);
 	const draft = await first(ctx.db.select().from(drafts).where(eq(drafts.id, target.draftId)));
@@ -385,6 +428,7 @@ export async function cancelDelivery(ctx: OperationContext, userId: string, id: 
 }
 
 export async function retryDelivery(ctx: OperationContext, userId: string, id: string) {
+	requireDeliveryApproval(ctx);
 	const target = await first(ctx.db.select().from(publishTargets).where(eq(publishTargets.id, id)));
 	if (!target) invalid('Not found', 404);
 	const draft = await first(ctx.db.select().from(drafts).where(eq(drafts.id, target.draftId)));
@@ -447,6 +491,7 @@ export async function rescheduleDelivery(
 	id: string,
 	body: unknown
 ) {
+	requireDeliveryApproval(ctx);
 	const target = await first(ctx.db.select().from(publishTargets).where(eq(publishTargets.id, id)));
 	if (!target) invalid('Not found', 404);
 	const draft = await first(ctx.db.select().from(drafts).where(eq(drafts.id, target.draftId)));
@@ -599,6 +644,12 @@ export async function createDraft(
 	if (!title.ok) invalid(title.error);
 	const body = parseDraftBody(input.baseBody ?? '');
 	if (!body.ok) invalid(body.error);
+	let proposedAt: Date | null | undefined;
+	if (input.proposedAt !== undefined) {
+		const proposed = parseProposedAt(input.proposedAt);
+		if (!proposed.ok) invalid(proposed.error);
+		proposedAt = proposed.value;
+	}
 	const now = new Date();
 	const [draft] = await ctx.db
 		.insert(drafts)
@@ -608,6 +659,7 @@ export async function createDraft(
 			title: title.value,
 			baseBody: body.value,
 			...(selected.value !== undefined ? { selectedConnectionIds: selected.value } : {}),
+			...(proposedAt !== undefined ? { proposedAt } : {}),
 			status: 'draft',
 			createdAt: now,
 			updatedAt: now
@@ -645,6 +697,7 @@ export async function duplicateDraft(ctx: OperationContext, userId: string, draf
 				title: source.title,
 				baseBody: source.baseBody,
 				selectedConnectionIds: source.selectedConnectionIds,
+				proposedAt: source.proposedAt,
 				status: 'draft',
 				createdAt: now,
 				updatedAt: now
@@ -762,6 +815,9 @@ async function ensureDraftEditable(ctx: OperationContext, draftId: string) {
 		.select()
 		.from(publishTargets)
 		.where(eq(publishTargets.draftId, draftId));
+	if (ctx.authMethod !== 'session' && draftHasSendableTarget(targets)) {
+		invalid(APPROVED_CONTENT_LOCKED, 403);
+	}
 	const blocked = draftEditBlock(targets);
 	if (blocked) invalid(blocked, 409);
 }
@@ -820,6 +876,7 @@ export async function setDraftVariant(
 		invalid(
 			`Variant options are too large to save (${optionsJson.length} characters, max ${MAX_VARIANT_OPTIONS_LENGTH})`
 		);
+	const unlocked = ctx.authMethod === 'session' ? undefined : draftUnlockedSql(draftId);
 	const variant = existing
 		? (
 				await ctx.db
@@ -829,7 +886,11 @@ export async function setDraftVariant(
 						optionsJson,
 						updatedAt: now
 					})
-					.where(eq(draftVariants.id, existing.id))
+					.where(
+						unlocked
+							? and(eq(draftVariants.id, existing.id), unlocked)
+							: eq(draftVariants.id, existing.id)
+					)
 					.returning()
 			)[0]
 		: (
@@ -846,6 +907,17 @@ export async function setDraftVariant(
 					})
 					.returning()
 			)[0];
+	if (!variant) invalid(APPROVED_CONTENT_LOCKED, 403);
+	if (ctx.authMethod !== 'session' && !existing) {
+		const targets = await ctx.db
+			.select()
+			.from(publishTargets)
+			.where(eq(publishTargets.draftId, draftId));
+		if (draftHasSendableTarget(targets)) {
+			await ctx.db.delete(draftVariants).where(eq(draftVariants.id, variant.id));
+			invalid(APPROVED_CONTENT_LOCKED, 403);
+		}
+	}
 	return { variant: serializeVariant(variant) };
 }
 
@@ -864,9 +936,27 @@ export async function deleteDraftVariant(
 	if (!draft) invalid('Not found', 404);
 	await ensureDraftEditable(ctx, draftId);
 	if (!platform) invalid('platform required');
-	await ctx.db
+	const removed = await ctx.db
 		.delete(draftVariants)
-		.where(and(eq(draftVariants.draftId, draftId), eq(draftVariants.platform, platform)));
+		.where(
+			ctx.authMethod === 'session'
+				? and(eq(draftVariants.draftId, draftId), eq(draftVariants.platform, platform))
+				: and(
+						eq(draftVariants.draftId, draftId),
+						eq(draftVariants.platform, platform),
+						draftUnlockedSql(draftId)
+					)
+		)
+		.returning({ id: draftVariants.id });
+	if (ctx.authMethod !== 'session' && !removed.length) {
+		const still = await first(
+			ctx.db
+				.select({ id: draftVariants.id })
+				.from(draftVariants)
+				.where(and(eq(draftVariants.draftId, draftId), eq(draftVariants.platform, platform)))
+		);
+		if (still) invalid(APPROVED_CONTENT_LOCKED, 403);
+	}
 	return { ok: true as const };
 }
 
@@ -895,6 +985,7 @@ export async function publishDraft(
 	draftId: string,
 	requestBody: unknown
 ) {
+	requireDeliveryApproval(ctx);
 	const deadline = Date.now() + INLINE_PUBLISH_MS;
 	const draft = await first(
 		ctx.db
@@ -1063,6 +1154,9 @@ export async function deleteDraft(ctx: OperationContext, userId: string, draftId
 		.from(publishTargets)
 		.where(eq(publishTargets.draftId, draftId));
 	// Deleting mid-publish would orphan the remote post and race media cleanup.
+	if (ctx.authMethod !== 'session' && draftHasSendableTarget(liveTargets)) {
+		invalid(APPROVED_CONTENT_LOCKED, 403);
+	}
 	if (draftHasInFlightPublish(liveTargets))
 		invalid('Publishing in progress — try again shortly', 409);
 	const files = await ctx.db.select().from(draftMedia).where(eq(draftMedia.draftId, draftId));
@@ -1075,8 +1169,21 @@ export async function deleteDraft(ctx: OperationContext, userId: string, draftId
 	// read a live draft whose R2 objects are being deleted out from under it.
 	const deleted = await ctx.db
 		.delete(drafts)
-		.where(and(eq(drafts.id, draftId), eq(drafts.userId, userId)))
+		.where(
+			ctx.authMethod === 'session'
+				? and(eq(drafts.id, draftId), eq(drafts.userId, userId))
+				: and(eq(drafts.id, draftId), eq(drafts.userId, userId), draftUnlockedSql(draftId))
+		)
 		.returning({ id: drafts.id });
+	if (!deleted.length) {
+		const targets = await ctx.db
+			.select()
+			.from(publishTargets)
+			.where(eq(publishTargets.draftId, draftId));
+		if (ctx.authMethod !== 'session' && draftHasSendableTarget(targets)) {
+			invalid(APPROVED_CONTENT_LOCKED, 403);
+		}
+	}
 	if (deleted.length) await deleteMediaObjects(ctx.media, orphanKeys);
 	return { ok: true as const };
 }
@@ -1118,6 +1225,9 @@ export async function reuseDraftMedia(
 		.select()
 		.from(publishTargets)
 		.where(eq(publishTargets.draftId, draftId));
+	if (ctx.authMethod !== 'session' && draftHasSendableTarget(targets)) {
+		invalid(APPROVED_CONTENT_LOCKED, 403);
+	}
 	const blocked = draftEditBlock(targets);
 	if (blocked) invalid(blocked, 409);
 
@@ -1161,6 +1271,16 @@ export async function reuseDraftMedia(
 			createdAt: new Date()
 		})
 		.returning();
+	if (ctx.authMethod !== 'session') {
+		const latest = await ctx.db
+			.select()
+			.from(publishTargets)
+			.where(eq(publishTargets.draftId, draftId));
+		if (draftHasSendableTarget(latest)) {
+			await ctx.db.delete(draftMedia).where(eq(draftMedia.id, media.id));
+			invalid(APPROVED_CONTENT_LOCKED, 403);
+		}
+	}
 	// The last other post using the file may have been deleted while this
 	// one was attaching it, taking the file along; do not keep a row that
 	// points at nothing.

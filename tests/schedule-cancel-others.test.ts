@@ -20,6 +20,7 @@ describe('POST /api/drafts/[id]/schedule with cancelOthers', () => {
 		db,
 		env: TEST_ENV,
 		media,
+		authMethod: 'session' as const,
 		user: {
 			id: userId,
 			email: 'others@localhost',

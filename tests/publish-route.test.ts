@@ -20,6 +20,7 @@ describe('POST /api/drafts/[id]/publish guard', () => {
 		db,
 		env: TEST_ENV,
 		media,
+		authMethod: 'session' as const,
 		user: {
 			id: userId,
 			email: 'guard@localhost',

@@ -16,7 +16,7 @@ import {
 	refreshDraftStatus
 } from '#lib/server/publish.js';
 import { refuseInFlightOrPublished } from '#lib/server/publish-plan.js';
-import { requireScope, requireUser } from '#lib/server/require.js';
+import { requirePublishSession, requireScope } from '#lib/server/require.js';
 
 type BulkOp = 'cancel' | 'retry' | 'reschedule';
 
@@ -31,7 +31,7 @@ export type BulkItemResult = { id: string; ok: boolean; status?: string; error?:
  */
 export const POST: RequestHandler = async ({ request, locals }) => {
 	try {
-		const user = requireUser(locals.user);
+		const user = requirePublishSession(locals.user, locals.authMethod);
 		requireScope(locals, 'write');
 		const body = await request.json().catch(() => null);
 		if (!body || typeof body !== 'object' || Array.isArray(body)) {

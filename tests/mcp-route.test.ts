@@ -215,9 +215,12 @@ describe('MCP route', () => {
 			list_connections: { fields: [], required: [] },
 			list_drafts: { fields: ['limit'], required: [] },
 			get_draft: { fields: ['draftId'], required: ['draftId'] },
-			create_draft: { fields: ['title', 'baseBody', 'selectedConnectionIds'], required: [] },
+			create_draft: {
+				fields: ['title', 'baseBody', 'selectedConnectionIds', 'proposedAt'],
+				required: []
+			},
 			update_draft: {
-				fields: ['draftId', 'title', 'baseBody', 'selectedConnectionIds'],
+				fields: ['draftId', 'title', 'baseBody', 'selectedConnectionIds', 'proposedAt'],
 				required: ['draftId']
 			},
 			duplicate_draft: { fields: ['draftId'], required: ['draftId'] },
@@ -408,12 +411,13 @@ describe('MCP route', () => {
 		expect(await db.select().from(drafts).where(eq(drafts.id, draftId))).toEqual([]);
 	});
 
-	it('preserves repeat-publish skips and schedule conflict details', async () => {
+	it('refuses publish and schedule from an API key before touching the delivery', async () => {
 		const draftId = await seedDraft();
 		const connectionId = await seedConnection();
 		const now = new Date();
+		const targetId = newId();
 		await db.insert(publishTargets).values({
-			id: newId(),
+			id: targetId,
 			draftId,
 			connectionId,
 			status: 'published',
@@ -428,12 +432,8 @@ describe('MCP route', () => {
 			name: 'publish_draft',
 			arguments: { draftId, connectionIds: [connectionId] }
 		});
-		const publishResult = published.payload.result!;
-		const targetResults = publishResult.structuredContent!.results as Array<{
-			status: string;
-			skipped: boolean;
-		}>;
-		expect(targetResults).toMatchObject([{ status: 'published', skipped: true }]);
+		expect(published.payload.result!.isError).toBe(true);
+		expect(published.payload.result!.structuredContent).toMatchObject({ status: 403 });
 
 		const scheduled = await postMcp('tools/call', {
 			name: 'schedule_draft',
@@ -444,15 +444,12 @@ describe('MCP route', () => {
 			}
 		});
 		expect(scheduled.payload.result!.isError).toBe(true);
-		expect(scheduled.payload.result!.structuredContent).toEqual({
-			error: 'Already published',
-			status: 409,
-			alreadyPublished: [connectionId],
-			inFlight: []
-		});
+		expect(scheduled.payload.result!.structuredContent).toMatchObject({ status: 403 });
+		const [row] = await db.select().from(publishTargets).where(eq(publishTargets.id, targetId));
+		expect(row.status).toBe('published');
 	});
 
-	it('preserves partial publish stop metadata without leaking internal errors', async () => {
+	it('refuses publish_draft before a provider call, so internal errors never leave the server', async () => {
 		const draftId = await seedDraft();
 		const connectionId = await seedConnection();
 		const publishTarget = vi
@@ -463,12 +460,12 @@ describe('MCP route', () => {
 			arguments: { draftId, connectionIds: [connectionId] }
 		});
 		const result = payload.result!;
-		const structured = result.structuredContent!;
-		expect(publishTarget).toHaveBeenCalledOnce();
-		expect(structured.stopped).toBe(true);
-		expect(structured.stoppedError).toBe('Publishing stopped early — try again for the rest');
-		expect(JSON.stringify(structured)).not.toContain('private database connection string');
-		expect(result.content![0].text).toContain('stopped early');
+		expect(publishTarget).not.toHaveBeenCalled();
+		expect(result.isError).toBe(true);
+		expect(result.structuredContent).toMatchObject({ status: 403 });
+		expect(JSON.stringify(result.structuredContent)).not.toContain(
+			'private database connection string'
+		);
 	});
 
 	it('redacts unknown server errors from tool content and structured output', async () => {
@@ -494,7 +491,7 @@ describe('MCP route', () => {
 		expect(log).toHaveBeenCalledOnce();
 	});
 
-	it('keeps a retried publish alive with waitUntil, like the REST route', async () => {
+	it('refuses retry_delivery from an API key before any publish is started', async () => {
 		const draftId = await seedDraft();
 		const connectionId = await seedConnection();
 		const targetId = newId();
@@ -508,9 +505,6 @@ describe('MCP route', () => {
 			createdAt: now,
 			updatedAt: now
 		});
-		vi.spyOn(publish, 'publishTarget').mockResolvedValueOnce({
-			status: 'published'
-		} as never);
 		const background: Promise<unknown>[] = [];
 		const { payload } = await postMcp(
 			'tools/call',
@@ -518,9 +512,9 @@ describe('MCP route', () => {
 			{},
 			{ waitUntil: (promise) => background.push(promise) }
 		);
-		expect(payload.result!.isError).toBeFalsy();
-		expect(background).toHaveLength(1);
-		await expect(background[0]).resolves.toBeUndefined();
+		expect(payload.result!.isError).toBe(true);
+		expect(payload.result!.structuredContent).toMatchObject({ status: 403 });
+		expect(background).toHaveLength(0);
 	});
 
 	it('supports media reuse, draft preview links, and insights with scope enforcement', async () => {

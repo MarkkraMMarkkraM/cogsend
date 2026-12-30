@@ -5,7 +5,12 @@ import { splitThreadSegments } from '#lib/domain/thread-segments.js';
 import { chunkIds, first } from './db/client';
 import { draftMedia, draftVariants, drafts, publishTargets } from './db/schema';
 import { fail } from './http';
-import { draftEditBlock } from './publish-plan';
+import {
+	APPROVED_CONTENT_LOCKED,
+	draftEditBlock,
+	draftHasSendableTarget,
+	draftUnlockedSql
+} from './publish-plan';
 
 const MAX_SEGMENT_INDEX = 100;
 // No per-draft or per-user cap existed: segment math alone allows
@@ -30,10 +35,24 @@ export function cleanAltText(value: unknown): string | null {
 	return [...trimmed].slice(0, MAX_ALT_LENGTH).join('');
 }
 
-export async function rejectIfNotEditable(db: App.Locals['db'], draftId: string) {
+export async function rejectIfNotEditable(
+	db: App.Locals['db'],
+	draftId: string,
+	authMethod: App.Locals['authMethod']
+) {
 	const targets = await db.select().from(publishTargets).where(eq(publishTargets.draftId, draftId));
+	// Session edits keep the existing in-flight and published rules. A key
+	// must not change text or media that a delivery can still send.
+	if (authMethod !== 'session' && draftHasSendableTarget(targets)) {
+		return fail(APPROVED_CONTENT_LOCKED, 403);
+	}
 	const blocked = draftEditBlock(targets);
 	return blocked ? fail(blocked, 409) : null;
+}
+
+/** Extra WHERE for a bearer write. A session write is left unrestricted. */
+export function bearerDraftUnlocked(authMethod: App.Locals['authMethod'], draftId: string) {
+	return authMethod === 'session' ? undefined : draftUnlockedSql(draftId);
 }
 
 /**
