@@ -4,7 +4,13 @@ import { randomHex } from '#lib/domain/bytes.js';
 import { validateImageUpload } from '#lib/domain/media-limits.js';
 import { first, parseJson } from '#lib/server/db/client.js';
 import { draftMedia } from '#lib/server/db/schema.js';
-import { keysUsedOnlyBy, ownDraft, rejectIfNotEditable } from '#lib/server/draft-media.js';
+import {
+	bearerDraftUnlocked,
+	keysUsedOnlyBy,
+	ownDraft,
+	rejectIfNotEditable
+} from '#lib/server/draft-media.js';
+import { APPROVED_CONTENT_LOCKED } from '#lib/server/publish-plan.js';
 import { fail, handleError, ok } from '#lib/server/http.js';
 import { coverKey, deleteMediaObjects, type StoredVideoMeta } from '#lib/server/media.js';
 import { requireScope, requireUser } from '#lib/server/require.js';
@@ -67,7 +73,7 @@ async function guard(locals: App.Locals, draftId: string) {
 	const user = requireUser(locals.user);
 	requireScope(locals, 'write');
 	if (!(await ownDraft(locals, draftId, user.id))) return fail('Not found', 404);
-	return rejectIfNotEditable(locals.db, draftId);
+	return rejectIfNotEditable(locals.db, draftId, locals.authMethod);
 }
 
 /** Set a video's cover: a JPEG body, a frame the composer captured or an image. */
@@ -99,15 +105,21 @@ export const PUT: RequestHandler = async ({ params, request, url, locals }) => {
 		const atParam = url.searchParams.get('atMs');
 		const atMs = atParam === null || atParam === '' ? NaN : Number(atParam);
 		const meta = parseJson<StoredVideoMeta>(row.metaJson, {} as StoredVideoMeta);
+		const hadCover = Boolean(meta.cover);
 		meta.cover = {
 			v: Date.now(),
 			...(Number.isFinite(atMs) && atMs >= 0 ? { atMs: Math.round(atMs) } : {})
 		};
+		const unlocked = bearerDraftUnlocked(locals.authMethod, params.id);
 		const [media] = await locals.db
 			.update(draftMedia)
 			.set({ metaJson: JSON.stringify(meta) })
-			.where(eq(draftMedia.id, row.id))
+			.where(unlocked ? and(eq(draftMedia.id, row.id), unlocked) : eq(draftMedia.id, row.id))
 			.returning();
+		if (!media) {
+			if (!hadCover) await locals.media.delete(coverKey(row.storageKey)).catch(() => {});
+			return fail(APPROVED_CONTENT_LOCKED, 403);
+		}
 		return ok({ media: serializeMedia(media) });
 	} catch (err) {
 		return handleError(err);
@@ -121,17 +133,20 @@ export const DELETE: RequestHandler = async ({ params, url, locals }) => {
 		if (blocked) return blocked;
 		const row = await videoRow(locals, params.id, url.searchParams.get('mediaId'));
 		if (!row) return fail('Video not found', 404);
-		// Another post using this video keeps the cover it has.
-		if (!(await sharedWithAnotherPost(locals, row))) {
-			await locals.media.delete(coverKey(row.storageKey));
-		}
 		const meta = parseJson<StoredVideoMeta>(row.metaJson, {} as StoredVideoMeta);
 		delete meta.cover;
+		const unlocked = bearerDraftUnlocked(locals.authMethod, params.id);
 		const [media] = await locals.db
 			.update(draftMedia)
 			.set({ metaJson: JSON.stringify(meta) })
-			.where(eq(draftMedia.id, row.id))
+			.where(unlocked ? and(eq(draftMedia.id, row.id), unlocked) : eq(draftMedia.id, row.id))
 			.returning();
+		if (!media) return fail(APPROVED_CONTENT_LOCKED, 403);
+		// Another post using this video keeps the cover it has. Delete the file
+		// only after the row change landed, so a refused write leaves the cover.
+		if (!(await sharedWithAnotherPost(locals, row))) {
+			await locals.media.delete(coverKey(row.storageKey));
+		}
 		return ok({ media: serializeMedia(media) });
 	} catch (err) {
 		return handleError(err);

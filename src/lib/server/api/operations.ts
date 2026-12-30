@@ -52,7 +52,10 @@ import {
 	ensureTargets,
 	refuseInFlightOrPublished,
 	draftEditBlock,
-	draftHasInFlightPublish
+	draftHasInFlightPublish,
+	draftHasSendableTarget,
+	draftUnlockedSql,
+	APPROVED_CONTENT_LOCKED
 } from '#lib/server/publish-plan.js';
 import {
 	buildNormalizedPost,
@@ -192,6 +195,9 @@ export async function updateDraft(
 		.select()
 		.from(publishTargets)
 		.where(eq(publishTargets.draftId, id));
+	if (ctx.authMethod !== 'session' && draftHasSendableTarget(liveTargets)) {
+		invalid(APPROVED_CONTENT_LOCKED, 403);
+	}
 	const blocked = draftEditBlock(liveTargets);
 	if (blocked) invalid(blocked, 409);
 	if (!body || typeof body !== 'object') invalid('Invalid JSON body');
@@ -221,10 +227,23 @@ export async function updateDraft(
 		if (!proposed.ok) invalid(proposed.error);
 		patch.proposedAt = proposed.value;
 	}
-	await ctx.db
+	const updated = await ctx.db
 		.update(drafts)
 		.set({ ...patch, updatedAt: new Date() })
-		.where(eq(drafts.id, id));
+		.where(
+			ctx.authMethod === 'session'
+				? eq(drafts.id, id)
+				: and(eq(drafts.id, id), draftUnlockedSql(id))
+		)
+		.returning({ id: drafts.id });
+	if (!updated.length) {
+		const targets = await ctx.db
+			.select()
+			.from(publishTargets)
+			.where(eq(publishTargets.draftId, id));
+		if (draftHasSendableTarget(targets)) invalid(APPROVED_CONTENT_LOCKED, 403);
+		invalid('Not found', 404);
+	}
 	return { ok: true as const };
 }
 
@@ -796,6 +815,9 @@ async function ensureDraftEditable(ctx: OperationContext, draftId: string) {
 		.select()
 		.from(publishTargets)
 		.where(eq(publishTargets.draftId, draftId));
+	if (ctx.authMethod !== 'session' && draftHasSendableTarget(targets)) {
+		invalid(APPROVED_CONTENT_LOCKED, 403);
+	}
 	const blocked = draftEditBlock(targets);
 	if (blocked) invalid(blocked, 409);
 }
@@ -854,6 +876,7 @@ export async function setDraftVariant(
 		invalid(
 			`Variant options are too large to save (${optionsJson.length} characters, max ${MAX_VARIANT_OPTIONS_LENGTH})`
 		);
+	const unlocked = ctx.authMethod === 'session' ? undefined : draftUnlockedSql(draftId);
 	const variant = existing
 		? (
 				await ctx.db
@@ -863,7 +886,11 @@ export async function setDraftVariant(
 						optionsJson,
 						updatedAt: now
 					})
-					.where(eq(draftVariants.id, existing.id))
+					.where(
+						unlocked
+							? and(eq(draftVariants.id, existing.id), unlocked)
+							: eq(draftVariants.id, existing.id)
+					)
 					.returning()
 			)[0]
 		: (
@@ -880,6 +907,17 @@ export async function setDraftVariant(
 					})
 					.returning()
 			)[0];
+	if (!variant) invalid(APPROVED_CONTENT_LOCKED, 403);
+	if (ctx.authMethod !== 'session' && !existing) {
+		const targets = await ctx.db
+			.select()
+			.from(publishTargets)
+			.where(eq(publishTargets.draftId, draftId));
+		if (draftHasSendableTarget(targets)) {
+			await ctx.db.delete(draftVariants).where(eq(draftVariants.id, variant.id));
+			invalid(APPROVED_CONTENT_LOCKED, 403);
+		}
+	}
 	return { variant: serializeVariant(variant) };
 }
 
@@ -898,9 +936,27 @@ export async function deleteDraftVariant(
 	if (!draft) invalid('Not found', 404);
 	await ensureDraftEditable(ctx, draftId);
 	if (!platform) invalid('platform required');
-	await ctx.db
+	const removed = await ctx.db
 		.delete(draftVariants)
-		.where(and(eq(draftVariants.draftId, draftId), eq(draftVariants.platform, platform)));
+		.where(
+			ctx.authMethod === 'session'
+				? and(eq(draftVariants.draftId, draftId), eq(draftVariants.platform, platform))
+				: and(
+						eq(draftVariants.draftId, draftId),
+						eq(draftVariants.platform, platform),
+						draftUnlockedSql(draftId)
+					)
+		)
+		.returning({ id: draftVariants.id });
+	if (ctx.authMethod !== 'session' && !removed.length) {
+		const still = await first(
+			ctx.db
+				.select({ id: draftVariants.id })
+				.from(draftVariants)
+				.where(and(eq(draftVariants.draftId, draftId), eq(draftVariants.platform, platform)))
+		);
+		if (still) invalid(APPROVED_CONTENT_LOCKED, 403);
+	}
 	return { ok: true as const };
 }
 
@@ -1098,6 +1154,9 @@ export async function deleteDraft(ctx: OperationContext, userId: string, draftId
 		.from(publishTargets)
 		.where(eq(publishTargets.draftId, draftId));
 	// Deleting mid-publish would orphan the remote post and race media cleanup.
+	if (ctx.authMethod !== 'session' && draftHasSendableTarget(liveTargets)) {
+		invalid(APPROVED_CONTENT_LOCKED, 403);
+	}
 	if (draftHasInFlightPublish(liveTargets))
 		invalid('Publishing in progress — try again shortly', 409);
 	const files = await ctx.db.select().from(draftMedia).where(eq(draftMedia.draftId, draftId));
@@ -1110,8 +1169,21 @@ export async function deleteDraft(ctx: OperationContext, userId: string, draftId
 	// read a live draft whose R2 objects are being deleted out from under it.
 	const deleted = await ctx.db
 		.delete(drafts)
-		.where(and(eq(drafts.id, draftId), eq(drafts.userId, userId)))
+		.where(
+			ctx.authMethod === 'session'
+				? and(eq(drafts.id, draftId), eq(drafts.userId, userId))
+				: and(eq(drafts.id, draftId), eq(drafts.userId, userId), draftUnlockedSql(draftId))
+		)
 		.returning({ id: drafts.id });
+	if (!deleted.length) {
+		const targets = await ctx.db
+			.select()
+			.from(publishTargets)
+			.where(eq(publishTargets.draftId, draftId));
+		if (ctx.authMethod !== 'session' && draftHasSendableTarget(targets)) {
+			invalid(APPROVED_CONTENT_LOCKED, 403);
+		}
+	}
 	if (deleted.length) await deleteMediaObjects(ctx.media, orphanKeys);
 	return { ok: true as const };
 }
@@ -1153,6 +1225,9 @@ export async function reuseDraftMedia(
 		.select()
 		.from(publishTargets)
 		.where(eq(publishTargets.draftId, draftId));
+	if (ctx.authMethod !== 'session' && draftHasSendableTarget(targets)) {
+		invalid(APPROVED_CONTENT_LOCKED, 403);
+	}
 	const blocked = draftEditBlock(targets);
 	if (blocked) invalid(blocked, 409);
 
@@ -1196,6 +1271,16 @@ export async function reuseDraftMedia(
 			createdAt: new Date()
 		})
 		.returning();
+	if (ctx.authMethod !== 'session') {
+		const latest = await ctx.db
+			.select()
+			.from(publishTargets)
+			.where(eq(publishTargets.draftId, draftId));
+		if (draftHasSendableTarget(latest)) {
+			await ctx.db.delete(draftMedia).where(eq(draftMedia.id, media.id));
+			invalid(APPROVED_CONTENT_LOCKED, 403);
+		}
+	}
 	// The last other post using the file may have been deleted while this
 	// one was attaching it, taking the file along; do not keep a row that
 	// points at nothing.

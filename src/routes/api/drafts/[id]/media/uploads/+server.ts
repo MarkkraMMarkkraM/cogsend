@@ -46,7 +46,7 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
 		}
 		const draft = await ownDraft(locals, params.id, user.id);
 		if (!draft) return fail('Not found', 404);
-		const busy = await rejectIfNotEditable(locals.db, params.id);
+		const busy = await rejectIfNotEditable(locals.db, params.id, locals.authMethod);
 		if (busy) return busy;
 		const segmentIndex = parseSegmentIndex(body.segmentIndex);
 		const problem = await videoSlotProblem(locals, draft, segmentIndex);
@@ -74,6 +74,8 @@ export const DELETE: RequestHandler = async ({ params, request, locals }) => {
 			return fail('Bad upload token', 403);
 		}
 		if (!(await ownDraft(locals, params.id, user.id))) return fail('Not found', 404);
+		const busy = await rejectIfNotEditable(locals.db, params.id, locals.authMethod);
+		if (busy) return busy;
 		await locals.media.multipart?.abort(claim.key, claim.uploadId).catch(() => {});
 		return ok({ ok: true });
 	} catch (err) {

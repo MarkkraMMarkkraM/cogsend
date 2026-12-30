@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, lt, lte, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import type { InferSelectModel } from 'drizzle-orm';
 import { STALE_CLAIM_MS, isFreshPublishing } from '#lib/domain/due-jobs.js';
 import { isTargetSending } from '#lib/domain/post-state.js';
@@ -99,6 +99,44 @@ export function draftHasInFlightPublish(
 	now: Date = new Date()
 ): boolean {
 	return targets.some((t) => isTargetSending(t, now));
+}
+
+/**
+ * A delivery the scheduler or an in-flight publish may still send. Retryable
+ * failures are stored as `scheduled` with a later time, so they are included
+ * here. A parked `failed` row is not claimed until a session retries it.
+ */
+export function targetMayStillSend(target: {
+	status: string;
+	remotePostId?: string | null;
+}): boolean {
+	if (target.remotePostId || target.status === 'published') return false;
+	return (
+		target.status === 'scheduled' || target.status === 'pending' || target.status === 'publishing'
+	);
+}
+
+export function draftHasSendableTarget(
+	targets: Array<{ status: string; remotePostId?: string | null }>
+): boolean {
+	return targets.some(targetMayStillSend);
+}
+
+/** Shown when a bearer caller tries to change a draft that still has a delivery to send. */
+export const APPROVED_CONTENT_LOCKED =
+	'This draft has a delivery that can still go out. An API key cannot change what it will send. Sign in to edit it.';
+
+/**
+ * The write itself repeats this, so an edit that started before the schedule
+ * cannot land after the target row exists.
+ */
+export function draftUnlockedSql(draftId: string) {
+	return sql`not exists (
+		select 1 from publish_targets
+		where draft_id = ${draftId}
+			and remote_post_id is null
+			and status in ('scheduled', 'pending', 'publishing')
+	)`;
 }
 
 /**

@@ -50,6 +50,7 @@ describe('editing a published post', () => {
 		db,
 		env: TEST_ENV,
 		media,
+		authMethod: 'session' as const,
 		user: {
 			id: userId,
 			email: 'lock@localhost',

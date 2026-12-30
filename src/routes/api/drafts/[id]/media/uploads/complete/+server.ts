@@ -1,7 +1,8 @@
 import { and, eq } from 'drizzle-orm';
 import type { RequestHandler } from './$types';
 import { newId } from '#lib/server/db/client.js';
-import { draftMedia } from '#lib/server/db/schema.js';
+import { draftMedia, publishTargets } from '#lib/server/db/schema.js';
+import { APPROVED_CONTENT_LOCKED, draftHasSendableTarget } from '#lib/server/publish-plan.js';
 import {
 	cleanAltText,
 	ownDraft,
@@ -63,7 +64,7 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
 		if (!parts) return fail('parts must list every part in order');
 		const draft = await ownDraft(locals, params.id, user.id);
 		if (!draft) return fail('Not found', 404);
-		const busy = await rejectIfNotEditable(locals.db, params.id);
+		const busy = await rejectIfNotEditable(locals.db, params.id, locals.authMethod);
 		if (busy) return busy;
 		if (!locals.media.multipart) return fail('This storage cannot take uploads in parts', 501);
 
@@ -97,6 +98,16 @@ export const POST: RequestHandler = async ({ params, request, locals }) => {
 					createdAt: new Date()
 				})
 				.returning();
+			if (locals.authMethod !== 'session') {
+				const latest = await locals.db
+					.select()
+					.from(publishTargets)
+					.where(eq(publishTargets.draftId, params.id));
+				if (draftHasSendableTarget(latest)) {
+					await locals.db.delete(draftMedia).where(eq(draftMedia.id, media.id));
+					return fail(APPROVED_CONTENT_LOCKED, 403);
+				}
+			}
 			stored = true;
 			return ok({ media: serializeMedia(media) }, 201);
 		} finally {

@@ -29,7 +29,7 @@ Check key scope first: Read-only keys (`read`) can list connections, drafts, que
 2. **Validate text before saving:** Call `validate_post` with `text` (and optional `platform` / `maxCharacters`).
    - Separate thread cards in `baseBody` with `\n---\n`.
    - LinkedIn, Instagram, Facebook, YouTube, and Telegram flatten threads into a single post; Instagram requires at least one image or video, and YouTube requires a single video.
-3. **Create or edit a draft:** Call `create_draft` or `update_draft` with `title`, `baseBody`, `selectedConnectionIds`, and optional `proposedAt`.
+3. **Create or edit a draft:** Call `create_draft` or `update_draft` with `title`, `baseBody`, `selectedConnectionIds`, and optional `proposedAt`. If the draft already has a scheduled, pending, or in-flight delivery, `update_draft`, variant changes, media reuse, and `delete_draft` are refused. Duplicate it instead; the copy has no schedule.
    - Use `set_draft_variant` for per-platform text overrides or options (`visibility`, `spoilerText`, `langs`, `poll`, `threadSegments`, `topicTag` for Threads, `youtubeTitle` / `youtubePrivacy` for YouTube).
    - Use `delete_draft_variant` to reset a platform back to the global text.
 4. **Reuse existing media:** Call `list_media` to find previously uploaded R2 files, then `reuse_media` with `draftId`, `storageKey`, optional `segmentIndex` (0-based card index), and optional `altText`.
